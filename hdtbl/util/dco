@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Example command-line client for the dcon library."""
+
+import argparse
+import logging
+import sys
+
+from nestdaq_control import DaqController, DaqError
+
+
+SINGLE_TRANSITIONS = {
+    "initdev": "CONNECT",
+    "inittask": "INIT TASK",
+    "run": "RUN",
+    "stop": "STOP",
+    "resettask": "RESET TASK",
+    "resetdev": "RESET DEVICE",
+}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Control NestDAQ devices through Redis.")
+    parser.add_argument("-t", "--timeout", type=float, default=30, help="seconds to wait for each state")
+    parser.add_argument("-v", "--verbose", action="store_true", help="show published transitions")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("status", help="show device states (default)")
+    commands.add_parser("rstart", help="bring all devices to RUNNING")
+    commands.add_parser("rstop", help="stop and reset all devices to IDLE")
+    for name, transition in SINGLE_TRANSITIONS.items():
+        commands.add_parser(name, help=f"publish {transition}")
+    end = commands.add_parser("end", help="publish END for the selected targets")
+    end.add_argument("service", nargs="?", default="all")
+    end.add_argument("instance_number", nargs="?", default="all")
+    run_number = commands.add_parser("run-number", help="read or set the run number")
+    run_number.add_argument("number", nargs="?")
+    comment = commands.add_parser("comment", help="read or set the run comment")
+    comment.add_argument("text", nargs="?")
+    args = parser.parse_args(argv)
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    try:
+        daq = DaqController(timeout=args.timeout)
+        if args.command in (None, "status"):
+            states = daq.status()
+            if not states:
+                print("No DAQ devices found.", file=sys.stderr)
+                return 1
+            for device, state in states.items():
+                print(f"{state or 'NULL'} : {device}")
+        elif args.command == "rstart":
+            print(f"All DAQ devices are RUNNING. Run number: {daq.start_run()}")
+        elif args.command == "rstop":
+            next_number = daq.stop_run()
+            print("All DAQ devices are IDLE.")
+            if next_number is not None:
+                print(f"Next run number: {next_number}")
+        elif args.command == "comment":
+            if args.text is None:
+                print(daq.get_run_comment() or "")
+            else:
+                daq.set_run_comment(args.text)
+        elif args.command == "run-number":
+            number = daq.get_run_number() if args.number is None else daq.set_run_number(args.number)
+            print(f"RUN: {number if number is not None else '(unset)'}")
+        else:
+            transition = SINGLE_TRANSITIONS.get(args.command, "END")
+            if args.command == "end":
+                subscribers = daq.change_state(
+                    transition, service=args.service, instance_number=args.instance_number,
+                )
+            else:
+                subscribers = daq.change_state(transition)
+            if not args.verbose:
+                print(f"Published {transition} to daqctl ({subscribers} subscribers).")
+    except ValueError as exc:
+        parser.error(str(exc))
+    except DaqError as exc:
+        print(f"dco: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
